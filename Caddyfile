@@ -1,5 +1,5 @@
 // bot.exali54.ru -> FastAPI (api:8000)
-{$BOT_DOMAIN:bot.exali54.ru} {
+{$BOT_DOMAIN:vk.exali54.ru} {
 	encode zstd gzip
 	reverse_proxy api:8000
 }

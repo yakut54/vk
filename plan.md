@@ -61,18 +61,23 @@
 ### Этап 0 — Концепт
 - [x] Концепт согласован, решения зафиксированы
 
-### Этап 1 — Каркас (был в работе)
+### Этап 1 — Каркас и локальный стек
 - [x] plan.md создан
-- [ ] docker-compose: Caddy + FastAPI hello-world
-- [ ] git init + коммит + push в github.com/yakut54/vk.git
-- [ ] `git pull` на VDS + `docker compose up -d`
-- [ ] bot.exali54.ru открывается по HTTPS
+- [x] docker-compose: api + postgres + redis локально, Caddy в профиле `web`
+- [x] git init + коммит + push в github.com/yakut54/vk.git
+- [x] Postgres + Redis поднимаются в compose (volumes: pgdata)
+- [x] CLI: init / status / ping / search / verify / scan / analyze / top / groups / keywords / templates
+- [x] VK-клиент: лимитер 3 rps, execute-батчи, ретраи, разбор кодов ошибок
+- [x] groups.search → кандидаты → верификация живости
+- [x] wall.get → keyword-фильтр → база
+- [x] DeepSeek-классификатор (job_offer / job_seeking / other) + кэш + учёт расхода
+- [x] Веб: /health (api+postgres+redis), /status (сводка по БД)
+- [ ] Выкатка на VDS + домен vk.exali54.ru (после доступа на сервер)
 
-### Этап 2 — База и чтение VK
-- [ ] Postgres + Redis в compose
-- [ ] VK-клиент (лимитер 3 rps, execute-батчи, ретраи)
-- [ ] groups.search → кандидаты → верификация живости
-- [ ] wall.get → keyword-фильтр → база
+### Этап 2 — Довести сбор данных
+- [ ] Первый реальный прогон с VK-токеном: search → verify → scan → analyze
+- [ ] Крутить ключевики по факту результатов (пороги MIN_MEMBERS, include/exclude)
+- [ ] Веб-морда: список найденных постов, модерация одним кликом
 - [ ] DeepSeek-классификатор (job_offer / job_seeking / other) + кэш
 - [ ] Веб-морда: список найденных, модерация
 
@@ -102,4 +107,8 @@
 
 ## 5. Лог
 
-- **2026-12-04** — Концепт. Идём делать каркас: Docker compose (Caddy + FastAPI hello-world) → push в GitHub.
+- **2026-12-04** — Концепт. Каркас: Docker compose (Caddy + FastAPI hello-world) → push в GitHub.
+- **2026-12-04** — Локальный полный стек: api + postgres + redis, CLI (init/search/verify/scan/analyze),
+  VK-клиент с лимитером и execute-батчами, DeepSeek-классификатор с кэшем и учётом расхода.
+  Домен: решено vk.exali54.ru (A-запись в reg.ru ещё не создалась — пересоздать). VDS: доступ потерян
+  (faillock после неудачных попыток входа), деплой отложен до восстановления доступа.
