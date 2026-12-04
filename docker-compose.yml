@@ -1,3 +1,5 @@
+name: vkbot
+
 services:
   api:
     build: ./app
