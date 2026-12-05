@@ -19,9 +19,17 @@ from config import settings
 log = logging.getLogger("vk.client")
 
 RETRY_CODES = {5, 6, 10}
-FLOOD_CODES = {29}
+FLOOD_CODES = {9, 29}             # 9 — лимит конкретного метода (wall.get и т.п.)
 NO_ACCESS_CODES = {15, 201, 203, 210}
 POST_DENIED_CODES = {15, 214, 201, 210, 203}
+
+# Отдельные лимиты на «тяжёлые» методы (строже общих 3 rps)
+METHOD_RPS = {
+    "wall.get": 1.0,
+    "wall.getComments": 0.5,
+    "wall.createComment": 0.2,     # комментарии — максимум 1 в 5 секунд
+    "groups.join": 0.05,
+}
 
 
 class VKError(Exception):
@@ -89,14 +97,24 @@ class VKClient:
         self.timeout = timeout
         self.session = requests.Session()
         self.rl = RateLimiter(self.rps)
+        self.method_limiters: dict[str, RateLimiter] = {}
         self.extra_delay = 0.0
+        # учёт расхода вызовов (VK с 07.09.2026 режет по месячному лимиту методов)
+        self.stats = {"requests": 0, "methods": 0}
+
+    def _limiter_for(self, method: str) -> RateLimiter:
+        if method not in self.method_limiters:
+            rps = METHOD_RPS.get(method, self.rps)
+            self.method_limiters[method] = RateLimiter(rps)
+        return self.method_limiters[method]
 
     # ----------------------------------------------------------- базовый вызов
     def call(self, method: str, max_attempts: int = 5, **params):
         attempt = 0
         while True:
             attempt += 1
-            self.rl.wait(self.extra_delay)
+            self._limiter_for(method).wait(self.extra_delay)
+            self.stats["requests"] += 1
             payload = {"access_token": self.token, "v": self.version, "lang": "ru"}
             payload.update({k: v for k, v in params.items() if v is not None})
             try:
@@ -120,6 +138,13 @@ class VKClient:
                     self.extra_delay = min(1.0, self.extra_delay + 0.25)
                     time.sleep(0.4 * (2 ** (attempt - 1)) + random.random() + self.extra_delay)
                     continue
+                if code in FLOOD_CODES and attempt < 4:
+                    delay = 2.0 * (2 ** (attempt - 1)) + random.random()
+                    log.warning("%s: flood control (%s) — пауза %.1f с, попытка %d/3",
+                                method, code, delay, attempt)
+                    time.sleep(delay)
+                    self.extra_delay = min(1.5, self.extra_delay + 0.25)
+                    continue
                 raise VKError(code, msg, method)
             return data.get("response")
 
@@ -127,6 +152,7 @@ class VKClient:
     def execute(self, calls: list[tuple[str, dict]], chunk_size: int = 25) -> list:
         if not calls:
             return []
+        self.stats["methods"] += len(calls)
         results: list = []
         for i in range(0, len(calls), chunk_size):
             results.extend(self._execute_chunk(calls[i:i + chunk_size]))
@@ -157,11 +183,16 @@ class VKClient:
         return users[0] if users else {}
 
     def group_info(self, gid):
-        info = self.call(
+        resp = self.call(
             "groups.getById", group_ids=str(gid),
             fields=("members_count,city,status,activity,description,verified,"
                     "is_closed,is_admin,admin_level,manager_role,wall"))
-        return info[0] if info else {}
+        items = []
+        if isinstance(resp, dict):
+            items = resp.get("groups") or []
+        elif isinstance(resp, list):
+            items = resp
+        return items[0] if items else {}
 
     def resolve_screen(self, ref):
         if isinstance(ref, int):

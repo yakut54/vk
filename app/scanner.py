@@ -1,4 +1,8 @@
-"""Сканер постов: wall.get → keyword-фильтр → БД → ИИ-классификация."""
+"""Сканер постов: wall.get (батчами через execute) → keyword-фильтр → БД → ИИ.
+
+Почему батчи: прямой wall.get быстро упирается в per-method flood control (код 9),
+а внутри execute до 25 вызовов уходят одним запросом — лимиты не жмёт.
+"""
 from __future__ import annotations
 
 import logging
@@ -18,20 +22,55 @@ class Keywords:
         self.include = [k.text.lower() for k in store.keywords(kind="include")]
         self.exclude = [k.text.lower() for k in store.keywords(kind="exclude")]
 
-    def match(self, text: str) -> tuple[bool, str]:
+    def match(self, text: str) -> bool:
         low = text.lower()
         for bad in self.exclude:
             if bad in low:
-                return False, f"exclude:{bad}"
-        for good in self.include:
-            if good in low:
-                return True, good
-        return False, ""
+                return False
+        return any(good in low for good in self.include)
+
+
+def _process_items(items, g, cutoff, keywords, store) -> tuple[int, int]:
+    """Сохраняем подходящие посты. Возвращает (новых, просмотрено)."""
+    new_g, seen_g = 0, 0
+    for item in items:
+        date = int(item.get("date") or 0)
+        if date < cutoff:
+            continue
+        seen_g += 1
+        if item.get("marked_as_ads"):
+            continue
+
+        text = item.get("text") or ""
+        history = item.get("copy_history") or []
+        if history and isinstance(history, list):
+            text += "\n---\n" + (history[0].get("text") or "")
+        if not text.strip() or not keywords.match(text):
+            continue
+
+        if store.save_post({
+            "id": item.get("id"),
+            "owner_id": -g.id,
+            "group_id": g.id,
+            "date": date,
+            "text": text[:8000],
+            "author_id": item.get("from_id", 0),
+            "likes": ((item.get("likes") or {}).get("count") or 0),
+            "comments": ((item.get("comments") or {}).get("count") or 0),
+            "reposts": ((item.get("reposts") or {}).get("count") or 0),
+            "marked_as_ads": item.get("marked_as_ads"),
+            "post_type": item.get("post_type"),
+        }):
+            new_g += 1
+    return new_g, seen_g
 
 
 def scan_groups(vk: VKClient, store: Store, days: int | None = None,
                 per_group: int | None = None,
-                statuses=("verified", "alive_readonly")) -> dict:
+                statuses=("verified", "alive_readonly"),
+                max_groups: int | None = None,
+                batch_size: int = 12,
+                batch_delay: float = 5.0) -> dict:
     if days is None:
         days = settings.scan_days
     if per_group is None:
@@ -40,80 +79,51 @@ def scan_groups(vk: VKClient, store: Store, days: int | None = None,
     keywords = Keywords(store)
 
     groups = store.groups_by_status(list(statuses))
+    if max_groups:
+        groups = groups[:max_groups]
     if not groups:
         log.info("Нет групп со статусом verified/alive_readonly — сначала search + verify")
         return {"groups": 0, "new": 0, "seen": 0}
 
+    page_size = 100
     total_new, total_seen = 0, 0
-    for gi, g in enumerate(groups, 1):
-        offset, seen_g = 0, 0
-        new_g = 0
-        while seen_g < per_group:
-            try:
-                resp = vk.wall_page(owner_id=-g.id, count=100, offset=offset)
-            except VKError as exc:
-                if exc.is_no_access:
-                    store.set_group(g.id, status="no_access",
-                                    note=f"wall: {exc.code} {exc.message}"[:300])
-                    store.commit()
-                else:
-                    log.warning("group %s wall: %s", g.id, exc)
-                break
+    i = 0
+    while i < len(groups):
+        chunk = groups[i:i + batch_size]
+        i += batch_size
 
-            items = (resp or {}).get("items", [])
-            if not items:
-                break
+        # первый страницы стены каждой группы из chunk
+        calls = [("wall.get", {"owner_id": -g.id, "count": page_size, "filter": "all"})
+                 for g in chunk]
+        try:
+            results = vk.execute(calls)
+        except VKError as exc:
+            log.warning("batch wall.get упал: %s — жду и продолжаю", exc)
+            time.sleep(batch_delay * 3)
+            continue
 
-            stop = False
-            for item in items:
-                date = int(item.get("date") or 0)
-                if date < cutoff:
-                    stop = True
-                    continue
-                seen_g += 1
-                if item.get("marked_as_ads"):
-                    continue
+        for g, res in zip(chunk, results):
+            if not isinstance(res, dict) or res.get("error"):
+                err = (res or {}).get("error", {}) if isinstance(res, dict) else {}
+                store.set_group(g.id, note=f"scan: {err}"[:200])
+                continue
+            items = res.get("items") or []
+            if not items and res.get("count", 0) == 0:
+                store.set_group(g.id, note="стена пустая")
+            new_g, seen_g = _process_items(items, g, cutoff, keywords, store)
+            total_new += new_g
+            total_seen += seen_g
+            if new_g:
+                store.bump_priority(g.id, new_g)
+        store.commit()
 
-                text = item.get("text") or ""
-                history = item.get("copy_history") or []
-                if history and isinstance(history, list):
-                    text += "\n---\n" + (history[0].get("text") or "")
-                if not text.strip():
-                    continue
+        if i % 60 == 0 or i >= len(groups):
+            log.info("Просканировано %d/%d групп | новых постов: %d",
+                     min(i, len(groups)), len(groups), total_new)
+        time.sleep(batch_delay)
 
-                ok, _why = keywords.match(text)
-                if not ok:
-                    continue
-
-                saved = store.save_post({
-                    "id": item.get("id"),
-                    "owner_id": -g.id,
-                    "group_id": g.id,
-                    "date": date,
-                    "text": text[:8000],
-                    "author_id": item.get("from_id", 0),
-                    "likes": ((item.get("likes") or {}).get("count") or 0),
-                    "comments": ((item.get("comments") or {}).get("count") or 0),
-                    "reposts": ((item.get("reposts") or {}).get("count") or 0),
-                    "marked_as_ads": item.get("marked_as_ads"),
-                    "post_type": item.get("post_type"),
-                })
-                if saved:
-                    new_g += 1
-
-            store.commit()
-            if stop or len(items) < 100:
-                break
-            offset += 100
-
-        total_new += new_g
-        total_seen += seen_g
-        if new_g:
-            store.bump_priority(g.id, new_g)
-            store.commit()
-        log.info("[%d/%d] group %s: новых постов %d, просмотрено %d",
-                 gi, len(groups), g.screen_name or g.id, new_g, seen_g)
-
+    log.info("Скан завершён: групп %d, новых постов %d, просмотрено %d",
+             len(groups), total_new, total_seen)
     return {"groups": len(groups), "new": total_new, "seen": total_seen}
 
 

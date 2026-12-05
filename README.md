@@ -41,12 +41,25 @@ cd ~/vkbot && git pull && docker compose --profile web up -d --build
 `--profile web` поднимает Caddy (80/443 + TLS для `vk.exali54.ru`).
 Локально Caddy не нужен — поэтому он вынесен в профиль.
 
-## VK-токен
+## VK-токен: два режима
 
-1. Открой `https://oauth.vk.com/authorize?client_id=6287487&display=page&scope=groups,wall,offline&response_type=token&v=5.199`
-   (client_id 6287487 — Kate Mobile; логинься **отдельной страницей**, не основным аккаунтом).
-2. Скопируй `access_token` из адресной строки в `.env` → `VK_TOKEN=...`.
-3. Проверка: `docker compose exec api python cli.py ping` — покажет твой профиль.
+### Автономный (основной) — куки браузера
+1. Войди на vk.com под **отдельной страницей** (не основной аккаунт).
+2. F12 → вкладка **Application/Приложение** → Cookies → `https://vk.com`.
+3. Скопируй значения **`remixsid`** и **`remixnsid`**.
+4. В `.env`: `VK_COOKIES=remixsid=<значение>; remixnsid=<значение>`.
+5. Проверка: `docker compose exec api python cli.py token` — статус;
+   `docker compose exec api python cli.py token --grab` — получить токен через браузер.
+
+Дальше токен (живёт ~сутки) система берёт **сама** при каждом прогоне.
+Если куки протухнут — система скажет «обнови куки» (бывает раз в месяцы).
+
+### Ручной (резерв) — статический токен
+1. vk.com → F12 → **Network** → фильтр **`method`** → любой запрос к `api.vk.ru`
+   → **Payload** → `access_token` (`vk1.a...`).
+2. В `.env`: `VK_TOKEN=vk1.a...`. Живёт ~сутки, обновлять вручную.
+
+Проверка любого режима: `docker compose exec api python cli.py ping`.
 
 ## Пайплайн
 

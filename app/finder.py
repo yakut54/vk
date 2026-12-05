@@ -88,6 +88,18 @@ def _latest_dates(items: list[dict], cutoff: int) -> tuple[int, int]:
     return last, recent
 
 
+def _unwrap_group(res) -> dict:
+    """groups.getById: {"groups":[...]} (новый формат) или список."""
+    if not res:
+        return {}
+    if isinstance(res, dict):
+        items = res.get("groups") or []
+        return items[0] if isinstance(items, list) and items else {}
+    if isinstance(res, list) and res:
+        return res[0] if isinstance(res[0], dict) else {}
+    return {}
+
+
 def verify_groups(vk: VKClient, store: Store,
                   statuses=("candidate", "no_access", "dead"),
                   days_alive: int | None = None, limit: int = 500) -> dict:
@@ -112,11 +124,10 @@ def verify_groups(vk: VKClient, store: Store,
         admin_ok, admin_data = _unwrap(results[2 * i] if 2 * i < len(results) else {"error": {}})
         wall_ok, wall_data = _unwrap(results[2 * i + 1] if 2 * i + 1 < len(results) else {"error": {}})
 
-        wall_open, is_admin = 0, 0
-        if admin_ok and isinstance(admin_data, list) and admin_data:
-            info = admin_data[0]
-            wall_open = int(bool(info.get("wall")))
-            is_admin = int(bool(info.get("is_admin")))
+        info = _unwrap_group(admin_data) if admin_ok else {}
+        wall_flag = int(info.get("wall") or 0)          # 0 выкл / 1 открыта / 2 ограничена
+        wall_open = 1 if wall_flag == 1 else 0
+        is_admin = int(bool(info.get("is_admin")))
 
         if not wall_ok:
             err = wall_data if isinstance(wall_data, dict) else {}
@@ -134,7 +145,7 @@ def verify_groups(vk: VKClient, store: Store,
         if alive and (wall_open or is_admin):
             new_status = "verified"          # живой + стена открыта (можно комментить)
         elif alive:
-            new_status = "alive_readonly"
+            new_status = "alive_readonly"    # живой, но стена ограничена (только чтение)
         else:
             new_status = "dead"
 
@@ -142,7 +153,7 @@ def verify_groups(vk: VKClient, store: Store,
             g.id, status=new_status, alive="yes" if alive else "no",
             last_post_date=last_date, posts_3d=recent,
             is_admin=is_admin, can_post=is_admin,
-            note=("стена открыта" if wall_open else "стена закрыта/ограничена"),
+            note={0: "стена выключена", 1: "стена открыта", 2: "стена ограничена (только участники)"}.get(wall_flag, ""),
         )
         stats[new_status] += 1
 

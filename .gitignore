@@ -7,4 +7,5 @@ venv/
 .vscode/
 *.db
 *.log
+vk_session/
 .DS_Store

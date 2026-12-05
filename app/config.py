@@ -38,6 +38,8 @@ class Settings:
 
         # VK
         self.vk_token = _env("VK_TOKEN", "", str)
+        # Куки браузера для автономного получения токена (remixsid/remixnsid)
+        self.vk_cookies = _env("VK_COOKIES", "", str)
         self.vk_version = _env("VK_API_VERSION", "5.199", str)
         self.vk_rps = _env("VK_REQUESTS_PER_SECOND", 3.0, float)
 
@@ -59,6 +61,11 @@ class Settings:
         self.days_alive = _env("DAYS_ALIVE", 3, int)
         self.scan_days = _env("SCAN_DAYS", 3, int)
         self.scan_per_group = _env("SCAN_PER_GROUP", 200, int)
+
+        # Лимиты VK API (с 07.09.2026: без верификации бизнес-профиля — 10 000
+        # вызовов методов в месяц на аккаунт; после верификации — 100 000 000).
+        self.vk_monthly_limit = _env("VK_MONTHLY_LIMIT", 10000, int)
+        self.vk_warn_at = _env("VK_WARN_AT", 0.8, float)
 
 
 settings = Settings()

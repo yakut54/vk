@@ -386,7 +386,9 @@ class Store:
             select(PostingLog).order_by(PostingLog.id.desc()).limit(limit)))
 
     def log_posting_counts(self, since: int = 0) -> dict:
-        q = select(PostingLog.status, func.count()).where(PostingLog.created_at >= since)
+        q = (select(PostingLog.status, func.count())
+             .where(PostingLog.created_at >= since)
+             .group_by(PostingLog.status))
         return {r[0]: r[1] for r in self.session.execute(q).all()}
 
     # ---------------- ai cache / usage ----------------
@@ -426,6 +428,12 @@ class Store:
     def get_kv(self, key: str, default=None):
         row = self.session.get(KV, key)
         return row.v if row else default
+
+    def get_kv_int(self, key: str, default: int = 0) -> int:
+        try:
+            return int(self.get_kv(key, default))
+        except (TypeError, ValueError):
+            return default
 
     def set_kv(self, key: str, value) -> None:
         row = self.session.get(KV, key)
